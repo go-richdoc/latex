@@ -102,6 +102,28 @@ Only prose.
 \end{document}`, Options{}), &richdoc.Document{})
 }
 
+// A document that typesets no page at all is still a document: an empty body
+// is an empty tree, and a \nocite-only one keeps its keys. (The PDF writer
+// refuses zero pages; the route Parse takes must not.)
+func TestNothingTypesetIsAnEmptyDocument(t *testing.T) {
+	same(t, mustParse(t, `\documentclass{article}
+\begin{document}
+\end{document}`, Options{}), &richdoc.Document{})
+	same(t, mustParse(t, `\documentclass{article}
+\begin{document}
+\nocite{k}
+\end{document}`, Options{}), &richdoc.Document{Meta: map[string]string{"nocite": "k"}})
+}
+
+// The heading text is the engine's TOC/bookmark string, so an optional short
+// title wins over the long one.
+func TestTheShortTitleWins(t *testing.T) {
+	same(t, mustParse(t, `\documentclass{article}
+\begin{document}
+\section[Short]{Long}
+\end{document}`, Options{}), &richdoc.Document{Blocks: []richdoc.Block{h(1, "Short")}})
+}
+
 // Lenient by default: an undefined command costs nothing but itself. Strict
 // refuses it, and the refusal is the engine's, wrapped.
 func TestStrictRefusesWhatLenientSkips(t *testing.T) {
@@ -259,6 +281,8 @@ func TestBuild(t *testing.T) {
 		{Kind: engine.StructureKind(200)},
 		{Kind: engine.StructCaption, Float: "table"},
 		{Kind: engine.StructCaption, Text: "untyped"},
+		{Kind: engine.StructCaption, Float: "a b"},
+		{Kind: engine.StructCaption, Float: `x"y`},
 		{Kind: engine.StructCite, Keys: []string{"*"}, Nocite: true},
 		{Kind: engine.StructCite, Keys: []string{"b"}, Nocite: true},
 	})
@@ -267,6 +291,8 @@ func TestBuild(t *testing.T) {
 			h(3, "section"), h(1, "part"), h(6, "subparagraph"), h(6, "paragraph"),
 			richdoc.Paragraph{Classes: []string{"caption", "table"}},
 			richdoc.Paragraph{Inlines: []richdoc.Inline{richdoc.Text{Value: "untyped"}}, Classes: []string{"caption"}},
+			richdoc.Paragraph{Classes: []string{"caption"}},
+			richdoc.Paragraph{Classes: []string{"caption"}},
 		},
 		Meta: map[string]string{"nocite": "*,b"},
 	})

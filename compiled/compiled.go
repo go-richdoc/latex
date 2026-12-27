@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/go-richdoc/richdoc"
@@ -77,11 +76,19 @@ type recorder struct{ events []engine.StructureEvent }
 func (r *recorder) Structure(ev engine.StructureEvent) { r.events = append(r.events, ev) }
 
 // compile is the seam a test replaces to watch a refusal. The engine is run
-// for its events only: the PDF goes nowhere. There is no exported entry point
-// that compiles without rendering, and NewDocument loads Plain TeX rather than
-// LaTeX, so this is the cheapest public route to a LaTeX document's structure.
+// for its events only: the pages are thrown away. There is no exported entry
+// point that compiles without rendering, and NewDocument loads Plain TeX rather
+// than LaTeX, so a Compile* entry point is the only public route to a LaTeX
+// document's structure.
+//
+// The SVG one, not the PDF one: a PDF must have a page, and the PDF writer
+// refuses a document that typeset nothing ("document has no pages") — an empty
+// body, or one holding only \nocite or \addcontentsline. Such a document
+// compiled, and its tree is empty or holds only what it raised; refusing it
+// would lose Meta["nocite"]. The SVG route returns no page and no error, and
+// the events were delivered before either renderer ran (engine compile).
 var compile = func(src []byte, opt engine.Options) (engine.Diagnostics, error) {
-	_, diag, err := engine.CompileToPDFDiag(src, opt, io.Discard)
+	_, diag, err := engine.CompileToSVGPagesDiag(src, opt)
 	return diag, err
 }
 
@@ -127,9 +134,11 @@ func build(events []engine.StructureEvent) *richdoc.Document {
 			})
 		case engine.StructCaption:
 			classes := []string{"caption"}
-			if ev.Float != "" {
-				// \@tocentry{}{…} raises a caption of no float type, and
-				// an empty class name is not a class.
+			if isClassName(ev.Float) {
+				// The float type is the document's text (\newfloat names it,
+				// \@tocentry{<any>}{…} raises it): an empty one is not a class,
+				// and one with a space or a quote would read as several classes,
+				// or break out of an attribute, in a writer that emits it.
 				classes = append(classes, ev.Float)
 			}
 			d.Blocks = append(d.Blocks, richdoc.Paragraph{
@@ -160,6 +169,22 @@ func build(events []engine.StructureEvent) *richdoc.Document {
 // engineLevel is a heading's engine level, clamped to -1..5.
 func engineLevel(ev engine.StructureEvent) int {
 	return max(minEngineLevel, min(ev.Level, maxEngineLevel))
+}
+
+// isClassName reports whether s can be a class: non-empty, ASCII letters,
+// digits, '-' and '_' only. Every float type LaTeX and its packages declare
+// (figure, table, subfigure, algorithm, lstlisting, …) is one.
+func isClassName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 // text is a heading's or caption's text as inlines: none for an empty one, so

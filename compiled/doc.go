@@ -16,6 +16,14 @@
 // [richdoc.Heading] has no field for one, and a writer numbers headings itself.
 // Writing "2.1" into the heading's text would print it twice.
 //
+// A heading's and a caption's TEXT is the one the contents list and the PDF
+// bookmark carry, which is what the engine records: the short form where the
+// document gives one (\section[Short]{The Long Title} is "Short", as is
+// \caption[Short]{…}), and the argument flattened to plain text otherwise, so a
+// citation inside a heading (\section{Intro \cite{k}}) leaves its key in the
+// text ("Intro k") as well as raising a citation of its own. The parent
+// package's Parse keeps the long title.
+//
 // # What this version reads
 //
 // The engine raises three kinds of event today, and the tree carries exactly
@@ -68,6 +76,11 @@
 // a deadline: it is the only bound on how long an input that loops can run.
 // The deadline is polled during macro expansion; line breaking and rendering,
 // once begun, run to their end.
+//
+// A deadline bounds time, not memory: an expansion loop can grow the heap by
+// hundreds of megabytes a second before it expires (go-tex/engine#1121). A
+// service should also bound the process's memory (GOMEMLIMIT and an
+// operating-system limit), or compile in a process of its own.
 //
 // # Why a package rather than part of the parent
 //

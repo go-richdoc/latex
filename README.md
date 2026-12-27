@@ -279,6 +279,14 @@ field for one), and an unnumbered `\section*` appears only when the class lists
 it in the table of contents. Body text, lists, emphasis and maths come in later
 event families.
 
+A heading's or caption's text is the one the contents list and the PDF bookmark
+carry: `\section[Short]{The Long Title}` gives "Short" (so does
+`\caption[Short]{…}`), and `\section{Intro \cite{k}}` gives "Intro k" plus a
+citation paragraph. `latex.Parse` keeps the long title. A float type that is
+not a plain name (letters, digits, `-`, `_`) is left out of the caption's
+classes. A document that typesets nothing — an empty body, only `\nocite` —
+gives an empty tree (with its `Meta["nocite"]`), not an error.
+
 `Options.Strict` refuses a document the engine would otherwise compile
 leniently, skipping what it cannot run (an undefined command, say). The default
 is lenient, like the engine's own.
@@ -293,7 +301,14 @@ The ceilings count work, not time, and a hostile document can take tens of
 seconds to reach one. The context bounds the time: once it is done, expansion
 stops at the engine's next poll and `Parse` returns an error that wraps
 `ctx.Err()`. **A service that compiles documents it did not write must pass a
-context with a deadline.**
+context with a deadline.** The engine polls it during macro expansion; line
+breaking and rendering, once begun, run to their end (both work only on what
+expansion built, which the paragraph and page limits bound). A deadline bounds
+time, not memory: an expansion loop can grow the heap by hundreds of megabytes
+a second until it expires
+([go-tex/engine#1121](https://github.com/go-tex/engine/issues/1121)), so bound
+the process's memory too (`GOMEMLIMIT` and an operating-system limit), or
+compile in a process of its own.
 
 ```go
 ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -316,11 +331,15 @@ limit compares path names and follows symbolic links, so a service should run
 
 | reader | time | allocations |
 | --- | --- | --- |
-| `compiled.Parse` | 41.9 ms | 68 654 |
+| `compiled.Parse` | 31 ms | 72 463 |
 | `latex.Parse` | 7.7 µs | 96 |
 
-The engine has no entry point that stops before rendering, so the PDF is
-rendered and thrown away. It is a separate package for the same reason as
+The engine has no entry point that stops before rendering, so the pages are
+rendered (as SVG, which unlike a PDF may have none) and thrown away. Against
+the PDF route it replaced, measured interleaved on the same core, SVG is about
+7 % faster (31 ms against 33 ms) and allocates 0.47 MB less per call, but makes
+4 062 more allocations (+6 %); an engine entry point that stops after
+typesetting would remove both. It is a separate package for the same reason as
 `latex/pdf`: importing `latex` does not link the engine.
 
 ## To a PDF

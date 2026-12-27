@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"testing"
 	"time"
 
@@ -104,8 +103,12 @@ func FuzzParse(f *testing.F) {
 			if h, ok := b.(richdoc.Heading); ok && (h.Level < 1 || h.Level > 6) {
 				t.Errorf("a heading at level %d, outside richdoc's 1..6", h.Level)
 			}
-			if p, ok := b.(richdoc.Paragraph); ok && slices.Contains(p.Classes, "") {
-				t.Errorf("a paragraph with an empty class: %q", p.Classes)
+			if p, ok := b.(richdoc.Paragraph); ok {
+				for _, c := range p.Classes {
+					if !isClassName(c) {
+						t.Errorf("a paragraph class that is not a class name: %q", c)
+					}
+				}
 			}
 		}
 	})
