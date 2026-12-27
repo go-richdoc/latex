@@ -1,0 +1,82 @@
+// Copyright (c) the go-richdoc authors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+package compiled
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/go-richdoc/richdoc"
+)
+
+// FuzzParse points the compiled reader at bytes nobody wrote. The engine does
+// the parsing, and its own fuzz targets cover it; what this target owns is the
+// path from the events it raises to a richdoc tree, under input the engine
+// accepted in lenient mode.
+//
+// Four properties:
+//
+//   - Parse does not panic, whatever the engine raised.
+//   - its two results are exclusive: a document OR an error, never neither.
+//   - Parse is DETERMINISTIC: two compilations of the same bytes give the same
+//     tree.
+//   - every heading has a level richdoc accepts, 1 to 6, whatever depth the
+//     document's sectioning started at.
+//
+// The engine bounds expansion with its default step ceilings, which is what
+// makes an input like \def\a{\a}\a end in an error rather than a hang.
+//
+// Each input is a whole compilation, about 0.1 s, so one worker runs about 8
+// inputs a second. At that rate Go's default minimisation (up to 60 s per new
+// input) is what a run spends its time on: measured 2026-12-27, 19 executions
+// in 150 s by default against 460 in 60 s with -fuzzminimizetime 1x, and no
+// single input took longer than 10 s. Explore with -fuzzminimizetime 1x.
+func FuzzParse(f *testing.F) {
+	seeds := []string{
+		`\documentclass{article}\begin{document}\section{A}\subsection{B}\cite{k}\end{document}`,
+		`\documentclass{book}\begin{document}\chapter{C}\section{S}\subsubsection{T}\end{document}`,
+		`\documentclass{article}\begin{document}\begin{figure}\caption{F}\end{figure}\nocite{a,b}\end{document}`,
+		`\documentclass{article}\begin{document}\part{P}\subparagraph{Deep}\end{document}`,
+		`\documentclass{article}\begin{document}\addcontentsline{toc}{section}{Extra}\end{document}`,
+		`\documentclass{article}\begin{document}\undefinedcommand\end{document}`,
+		`\documentclass{article}\begin{document}\section{unclosed`,
+		`\def\a{\a}\a`,
+		"",
+	}
+	for _, s := range seeds {
+		f.Add([]byte(s))
+	}
+
+	f.Fuzz(func(t *testing.T, src []byte) {
+		// A whole compilation per input: keep inputs small so the run explores
+		// shapes rather than spending its budget on one long document.
+		if len(src) > 4<<10 {
+			return
+		}
+		doc, err := Parse(src, Options{})
+		if err != nil {
+			if doc != nil {
+				t.Fatalf("both a document and an error: %v", err)
+			}
+			return
+		}
+		if doc == nil {
+			t.Fatal("neither a document nor an error")
+		}
+
+		again, err2 := Parse(src, Options{})
+		if err2 != nil || again == nil {
+			t.Fatalf("the second Parse disagreed with the first: doc=%v err=%v", again != nil, err2)
+		}
+		if first, second := fmt.Sprintf("%#v", doc), fmt.Sprintf("%#v", again); first != second {
+			t.Fatalf("two parses of the same bytes differ\nfirst:\n%.400s\nsecond:\n%.400s", first, second)
+		}
+
+		for _, b := range doc.Blocks {
+			if h, ok := b.(richdoc.Heading); ok && (h.Level < 1 || h.Level > 6) {
+				t.Errorf("a heading at level %d, outside richdoc's 1..6", h.Level)
+			}
+		}
+	})
+}

@@ -18,6 +18,9 @@ out, err := latex.Write(d)   // *richdoc.Document -> compilable LaTeX article
 func Parse(src []byte) (*richdoc.Document, error)
 func ParseWithLimits(src []byte, lim Limits) (*richdoc.Document, error)  // v0.8.0+
 func Write(d *richdoc.Document) ([]byte, error)
+
+// package latex/compiled: the structure the engine raised, after expansion
+func compiled.Parse(src []byte, opt compiled.Options) (*richdoc.Document, error)
 ```
 
 `Parse` reads only the body of the `document` environment when one is present
@@ -94,13 +97,17 @@ blocks (and list items) with at least one newline already.
 
 ## Parsing
 
-`richdoc` is a document model with no parser, and
-[`go-tex/engine`](https://github.com/go-tex/engine) is a typesetting engine
-whose tokenizer and macro machinery are internal — it exposes a compile API, not
-a reusable structured parse tree. So `latex` ships its own focused,
+`richdoc` is a document model with no parser. `latex` ships its own focused,
 well-tested LaTeX-subset parser (no full TeX macro expander, no non-Go
-dependency). The go-tex engine is used to **prove** the round-trip: a test
-compiles `Write`'s output with the engine and asserts it typesets.
+dependency): it reads the source as written, in microseconds, and keeps what it
+does not know as raw LaTeX. The go-tex engine is used to **prove** the
+round-trip: a test compiles `Write`'s output with the engine and asserts it
+typesets.
+
+A document that builds its structure through its own macros — a `\mysec`
+defined as `\section`, a class that redefines sectioning — is out of reach of a
+reader that does not run the document. For that, `latex/compiled` (below) asks
+the engine itself.
 
 ## ⛔ The nesting limit, and why the cost of nesting is not linear
 
@@ -243,6 +250,50 @@ with 1.27.1 here: coverage is unchanged at 100%, and the tree needs no reformatt
 ## License
 
 BSD-3-Clause. Copyright (c) the go-richdoc authors.
+
+## From a compiled document
+
+`latex/compiled` reads a document the way LaTeX does, by running it:
+
+```go
+doc, err := compiled.Parse(src, compiled.Options{})   // LaTeX -> *richdoc.Document
+```
+
+It compiles the source with [go-tex/engine](https://github.com/go-tex/engine)
+and keeps the structure the engine raised through its `StructureSink`
+([go-tex/engine#1059](https://github.com/go-tex/engine/pull/1059)) on the final
+pass, after every macro was expanded. A heading reached through the document's
+own macro is therefore a heading, where `latex.Parse` keeps `\mysec` as raw
+LaTeX.
+
+| Engine event | richdoc |
+| --- | --- |
+| numbered heading, `\addcontentsline{toc}` | `Heading`, the shallowest level in the document at 1 (`\section` in an article, `\chapter` in a book), deeper levels capped at 6 |
+| `\caption` | `Paragraph` with classes `caption` and the float (`figure`, `table`) |
+| `\cite{a,b}` | `Paragraph` with class `citation`, one `CrossRef` (`RefCite`) per key |
+| `\nocite{a,b}` | `Meta["nocite"]`, the keys joined by commas |
+
+What it reads is what the engine raises today: headings, captions and
+citations. Heading and caption numbers are not carried (`richdoc.Heading` has no
+field for one), and an unnumbered `\section*` appears only when the class lists
+it in the table of contents. Body text, lists, emphasis and maths come in later
+event families.
+
+`Options.Strict` refuses a document the engine would otherwise compile
+leniently, skipping what it cannot run (an undefined command, say). The default
+is lenient, like the engine's own.
+
+**The price is a whole compilation.** On a small article, single core
+(EPYC 7702, 2026-12-27):
+
+| reader | time | allocations |
+| --- | --- | --- |
+| `compiled.Parse` | 41.9 ms | 68 654 |
+| `latex.Parse` | 7.7 µs | 96 |
+
+The engine has no entry point that stops before rendering, so the PDF is
+rendered and thrown away. It is a separate package for the same reason as
+`latex/pdf`: importing `latex` does not link the engine.
 
 ## To a PDF
 
