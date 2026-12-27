@@ -33,6 +33,38 @@
 // yet, so they are not in the tree: this is a document's skeleton, not its
 // prose. Each later event the engine gains is a later version here.
 //
+// # A document that stops early is an error
+//
+// The engine bounds every compilation: Parse asks for its Heavy step ceilings
+// (engine.StepLimitHeavy, engine.NoProgressLimitHeavy), so an expansion that
+// never ends (\def\a{\a}\a) is stopped instead of hanging, after about 2 s of
+// engine time. A compilation stopped that way, or at the engine's page limit,
+// has lost everything after the stop, and a tree of what came before would
+// pass for the whole document: Parse returns an error instead. Losses the
+// engine recovers from — a group left open, an argument that ran away, a
+// skipped construct — cost only that construct, and the tree is returned.
+//
+// # Compiling a document you did not write
+//
+// A LaTeX document is a program, and compiling one runs it. What it may read is
+// the engine's policy (go-tex/engine#551), the same as TeX Live's
+// openin_any=p:
+//
+//   - \input, \include, \usepackage, \documentclass, \bibliography and \openin
+//     read only under the working directory and the TEXINPUTS and GOTEX_TEXMF
+//     entries; a path outside them is refused as if it did not exist.
+//     GOTEX_READ_ANY=1 lifts that limit for the whole process: never set it
+//     in a service that compiles documents it did not write.
+//   - \font and \includegraphics are NOT limited: they decode their file as a
+//     font or an image, so a file that is neither puts nothing on the page, but
+//     the shape of the error still tells whether a path EXISTS.
+//
+// The limit compares path names and does not resolve symbolic links, so a link
+// under the working directory that points outside it is followed. A service
+// that parses uploaded LaTeX should therefore run Parse in a working directory
+// holding nothing but the upload, with no links, and budget about 2 s of CPU
+// for an input that loops.
+//
 // # Why a package rather than part of the parent
 //
 // For the reason latex/pdf gives: the engine is a six-megabyte TeX

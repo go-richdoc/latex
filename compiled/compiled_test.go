@@ -5,6 +5,7 @@ package compiled
 
 import (
 	"errors"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -119,27 +120,102 @@ func TestAnEngineRefusalIsReturned(t *testing.T) {
 	saved := compile
 	t.Cleanup(func() { compile = saved })
 	boom := errors.New("boom")
-	compile = func([]byte, engine.Options) error { return boom }
+	compile = func([]byte, engine.Options) (engine.Diagnostics, error) {
+		return engine.Diagnostics{Runaway: true}, boom
+	}
 	d, err := Parse([]byte("x"), Options{})
 	if d != nil || !errors.Is(err, boom) {
 		t.Fatalf("d = %v, err = %v", d, err)
 	}
 }
 
-// Parse hands the engine its sink and the lenient/strict choice, and nothing
-// else: the fonts and page geometry do not change the structure.
+// ⛔ A lenient compile that stopped early returns no error from the engine,
+// and the events of what came before. Each early stop is refused on its own,
+// with the events present, so a refusal cannot come from an empty tree.
+func TestAnEarlyStopIsAnError(t *testing.T) {
+	saved := compile
+	t.Cleanup(func() { compile = saved })
+	for _, c := range []struct {
+		diag engine.Diagnostics
+		want string
+	}{
+		{engine.Diagnostics{Runaway: true}, "compiled: the engine stopped a runaway expansion, so the rest of the document is missing"},
+		{engine.Diagnostics{PageCapHit: true}, "compiled: the engine stopped at its page limit, so the rest of the document is missing"},
+	} {
+		compile = func(_ []byte, opt engine.Options) (engine.Diagnostics, error) {
+			opt.Structure.Structure(engine.StructureEvent{Kind: engine.StructHeading, Text: "Before"})
+			return c.diag, nil
+		}
+		d, err := Parse(nil, Options{})
+		if d != nil || err == nil || err.Error() != c.want {
+			t.Fatalf("%+v: d = %v, err = %v", c.diag, d, err)
+		}
+	}
+	// The other losses lenient reports cost only their construct: kept.
+	compile = func(_ []byte, opt engine.Options) (engine.Diagnostics, error) {
+		opt.Structure.Structure(engine.StructureEvent{Kind: engine.StructHeading, Text: "Kept"})
+		return engine.Diagnostics{OpenGroups: 1, RunawayArgs: 1, Skipped: map[string]int{`\x`: 1}}, nil
+	}
+	same(t, mustParse(t, "", Options{}), &richdoc.Document{Blocks: []richdoc.Block{h(1, "Kept")}})
+}
+
+// The reviewer's reproduction, through the real engine: a loop between two
+// headings. Lenient used to return the first heading alone, and no error.
+func TestARealRunawayIsAnError(t *testing.T) {
+	_, err := Parse([]byte(`\documentclass{article}
+\begin{document}
+\section{Before}
+\def\a{\a}\a
+\section{After}
+\end{document}`), Options{})
+	if err == nil || !strings.Contains(err.Error(), "runaway") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// Parse hands the engine its sink, the lenient/strict choice and the limits
+// the engine asks a whole-document caller to use, and nothing else: the fonts
+// and page geometry do not change the structure.
 func TestTheOptionsTheEngineIsGiven(t *testing.T) {
 	saved := compile
 	t.Cleanup(func() { compile = saved })
 	var got engine.Options
-	compile = func(_ []byte, opt engine.Options) error { got = opt; return nil }
+	compile = func(_ []byte, opt engine.Options) (engine.Diagnostics, error) {
+		got = opt
+		return engine.Diagnostics{}, nil
+	}
 	for _, strict := range []bool{false, true} {
 		if _, err := Parse(nil, Options{Strict: strict}); err != nil {
 			t.Fatal(err)
 		}
-		if got.Lenient == strict || got.Structure == nil {
+		if got.Lenient == strict || got.Structure == nil ||
+			got.StepLimit != engine.StepLimitHeavy || got.NoProgressLimit != engine.NoProgressLimitHeavy {
 			t.Fatalf("strict=%v: engine options %+v", strict, got)
 		}
+	}
+}
+
+// ⛔ A document can raise a heading at any int level through \@tocentry. The
+// reviewer's probe put a real \section at -9223372036854775806 (an overflow)
+// and, with a single entry at -100, every real heading at 6. Each extreme is
+// clamped to the engine's -1..5 before the arithmetic: a forged level then
+// weighs what a real \part (-1) or \subparagraph (5) would, and no more.
+func TestAForgedLevelIsClamped(t *testing.T) {
+	for _, c := range []struct {
+		forged         string
+		entry, section int
+	}{
+		{"-9223372036854775807", 1, 3}, // as a \part: section is two below
+		{"-100", 1, 3},
+		{"0", 1, 2},                   // as a \chapter
+		{"9223372036854775807", 5, 1}, // as a \subparagraph under the section
+	} {
+		d := mustParse(t, `\documentclass{article}
+\begin{document}
+\makeatletter\@tocentry{toc}{`+c.forged+`}{}{x}\makeatother
+\section{Real}
+\end{document}`, Options{})
+		same(t, d, &richdoc.Document{Blocks: []richdoc.Block{h(c.entry, "x"), h(c.section, "Real")}})
 	}
 }
 
@@ -155,6 +231,7 @@ func TestBuild(t *testing.T) {
 		{Kind: engine.StructHeading, Level: 4, Text: "paragraph"},
 		{Kind: engine.StructureKind(200)},
 		{Kind: engine.StructCaption, Float: "table"},
+		{Kind: engine.StructCaption, Text: "untyped"},
 		{Kind: engine.StructCite, Keys: []string{"*"}, Nocite: true},
 		{Kind: engine.StructCite, Keys: []string{"b"}, Nocite: true},
 	})
@@ -162,8 +239,34 @@ func TestBuild(t *testing.T) {
 		Blocks: []richdoc.Block{
 			h(3, "section"), h(1, "part"), h(6, "subparagraph"), h(6, "paragraph"),
 			richdoc.Paragraph{Classes: []string{"caption", "table"}},
+			richdoc.Paragraph{Inlines: []richdoc.Inline{richdoc.Text{Value: "untyped"}}, Classes: []string{"caption"}},
 		},
 		Meta: map[string]string{"nocite": "*,b"},
 	})
 	same(t, build(nil), &richdoc.Document{})
+}
+
+// The clamp at each bound, and just inside it: a level one past either end
+// lands where the end does, and the extremes cannot overflow.
+func TestBuildClampsTheEngineLevel(t *testing.T) {
+	for _, c := range []struct {
+		levels []int
+		want   []int
+	}{
+		{[]int{math.MinInt, 1}, []int{1, 3}},
+		{[]int{-2, 1}, []int{1, 3}},
+		{[]int{-1, 1}, []int{1, 3}},
+		{[]int{math.MaxInt, 1}, []int{5, 1}},
+		{[]int{6, 1}, []int{5, 1}},
+		{[]int{5, -1}, []int{6, 1}},
+		{[]int{math.MaxInt, math.MinInt}, []int{6, 1}},
+	} {
+		var evs []engine.StructureEvent
+		var want []richdoc.Block
+		for i, l := range c.levels {
+			evs = append(evs, engine.StructureEvent{Kind: engine.StructHeading, Level: l, Text: "t"})
+			want = append(want, h(c.want[i], "t"))
+		}
+		same(t, build(evs), &richdoc.Document{Blocks: want})
+	}
 }

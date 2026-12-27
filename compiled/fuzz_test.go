@@ -5,6 +5,7 @@ package compiled
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/go-richdoc/richdoc"
@@ -15,20 +16,24 @@ import (
 // path from the events it raises to a richdoc tree, under input the engine
 // accepted in lenient mode.
 //
-// Four properties:
+// Five properties:
 //
 //   - Parse does not panic, whatever the engine raised.
 //   - its two results are exclusive: a document OR an error, never neither.
 //   - Parse is DETERMINISTIC: two compilations of the same bytes give the same
 //     tree.
 //   - every heading has a level richdoc accepts, 1 to 6, whatever depth the
-//     document's sectioning started at.
+//     document's sectioning started at, or a level \@tocentry forged;
+//   - no paragraph carries an empty class name.
 //
-// The engine bounds expansion with its default step ceilings, which is what
-// makes an input like \def\a{\a}\a end in an error rather than a hang.
+// The engine bounds expansion with the step ceilings Parse asks for (the
+// Heavy ones), which is what makes an input like \def\a{\a}\a end in an error
+// rather than a hang — after about 2 s of engine time, measured 2026-12-27
+// (that seed and TestARealRunawayIsAnError each took 2.0 s on offload-ccdps-2).
 //
-// Each input is a whole compilation, about 0.1 s, so one worker runs about 8
-// inputs a second. At that rate Go's default minimisation (up to 60 s per new
+// Each input is a whole compilation — 42 ms of engine time on the benchmark's
+// article, more under the fuzzer's coverage instrumentation — so one worker
+// runs about 8 inputs a second. At that rate Go's default minimisation (up to 60 s per new
 // input) is what a run spends its time on: measured 2026-12-27, 19 executions
 // in 150 s by default against 460 in 60 s with -fuzzminimizetime 1x, and no
 // single input took longer than 10 s. Explore with -fuzzminimizetime 1x.
@@ -42,6 +47,10 @@ func FuzzParse(f *testing.F) {
 		`\documentclass{article}\begin{document}\undefinedcommand\end{document}`,
 		`\documentclass{article}\begin{document}\section{unclosed`,
 		`\def\a{\a}\a`,
+		// The reviewer's forged level, which the level property below did not
+		// reach from any seed before it was found by hand.
+		`\documentclass{article}\begin{document}\makeatletter\@tocentry{toc}{-9223372036854775807}{}{x}\section{S}\end{document}`,
+		`\documentclass{article}\begin{document}\makeatletter\@tocentry{}{1}{}{x}\end{document}`,
 		"",
 	}
 	for _, s := range seeds {
@@ -76,6 +85,9 @@ func FuzzParse(f *testing.F) {
 		for _, b := range doc.Blocks {
 			if h, ok := b.(richdoc.Heading); ok && (h.Level < 1 || h.Level > 6) {
 				t.Errorf("a heading at level %d, outside richdoc's 1..6", h.Level)
+			}
+			if p, ok := b.(richdoc.Paragraph); ok && slices.Contains(p.Classes, "") {
+				t.Errorf("a paragraph with an empty class: %q", p.Classes)
 			}
 		}
 	})

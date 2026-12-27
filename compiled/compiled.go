@@ -4,6 +4,7 @@
 package compiled
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -29,10 +30,31 @@ type Options struct {
 // A document the engine refuses returns the engine's error. A document that
 // compiles and raises nothing — plain text, no heading, caption or citation —
 // returns an empty document, not an error: that is what it contains.
+//
+// A lenient compile that STOPPED EARLY is an error too, although the engine
+// returns none: a runaway expansion or the page-count backstop ends the
+// document where it tripped, and a tree of what came before would read as the
+// whole document. Losses that cost only the construct they hit — an undefined
+// command, a group left open — are what lenient is for, and are not errors.
 func Parse(src []byte, opt Options) (*richdoc.Document, error) {
 	var rec recorder
-	if err := compile(src, engine.Options{Lenient: !opt.Strict, Structure: &rec}); err != nil {
+	diag, err := compile(src, engine.Options{
+		Lenient:   !opt.Strict,
+		Structure: &rec,
+		// The engine's own ceilings are tuned for a caller exercising its loop
+		// guard. For a whole document it asks for these: at its own, a
+		// figure-heavy paper stops at page 7 of 18, which here would now be
+		// an error rather than a short tree.
+		StepLimit:       engine.StepLimitHeavy,
+		NoProgressLimit: engine.NoProgressLimitHeavy,
+	})
+	switch {
+	case err != nil:
 		return nil, fmt.Errorf("compiled: the engine did not compile the document: %w", err)
+	case diag.Runaway:
+		return nil, errors.New("compiled: the engine stopped a runaway expansion, so the rest of the document is missing")
+	case diag.PageCapHit:
+		return nil, errors.New("compiled: the engine stopped at its page limit, so the rest of the document is missing")
 	}
 	return build(rec.events), nil
 }
@@ -49,13 +71,19 @@ func (r *recorder) Structure(ev engine.StructureEvent) { r.events = append(r.eve
 // for its events only: the PDF goes nowhere. There is no exported entry point
 // that compiles without rendering, and NewDocument loads Plain TeX rather than
 // LaTeX, so this is the cheapest public route to a LaTeX document's structure.
-var compile = func(src []byte, opt engine.Options) error {
-	_, err := engine.CompileToPDF(src, opt, io.Discard)
-	return err
+var compile = func(src []byte, opt engine.Options) (engine.Diagnostics, error) {
+	_, diag, err := engine.CompileToPDFDiag(src, opt, io.Discard)
+	return diag, err
 }
 
 // richdoc's heading levels run 1..6, as HTML's do.
 const maxHeadingLevel = 6
+
+// The engine's heading levels: -1 \part to 5 \subparagraph. Its own headings
+// stay inside, but a document can raise any int through the toc-entry macro
+// (\@tocentry{toc}{-9223372036854775807}{}{x}), and one such level must neither
+// overflow the arithmetic below nor push every real heading to level 6.
+const minEngineLevel, maxEngineLevel = -1, 5
 
 // build turns the events into a tree.
 //
@@ -68,12 +96,16 @@ const maxHeadingLevel = 6
 // distance from it — pandoc's top-level-division, read off the document
 // instead of asked for. A heading that would land below 6 is clamped to 6
 // (a book that reaches \subparagraph spans seven levels).
+//
+// An engine level outside -1..5 is first clamped into it, so the result is
+// always 1..6: the clamped level is never above top, and their distance is
+// at most 6.
 func build(events []engine.StructureEvent) *richdoc.Document {
 	d := &richdoc.Document{}
 	top, seen := 0, false
 	for _, ev := range events {
-		if ev.Kind == engine.StructHeading && (!seen || ev.Level < top) {
-			top, seen = ev.Level, true
+		if l := engineLevel(ev); ev.Kind == engine.StructHeading && (!seen || l < top) {
+			top, seen = l, true
 		}
 	}
 	var nocite []string
@@ -81,13 +113,19 @@ func build(events []engine.StructureEvent) *richdoc.Document {
 		switch ev.Kind {
 		case engine.StructHeading:
 			d.Blocks = append(d.Blocks, richdoc.Heading{
-				Level:   min(ev.Level-top+1, maxHeadingLevel),
+				Level:   min(engineLevel(ev)-top+1, maxHeadingLevel),
 				Inlines: text(ev.Text),
 			})
 		case engine.StructCaption:
+			classes := []string{"caption"}
+			if ev.Float != "" {
+				// \@tocentry{}{…} raises a caption of no float type, and
+				// an empty class name is not a class.
+				classes = append(classes, ev.Float)
+			}
 			d.Blocks = append(d.Blocks, richdoc.Paragraph{
 				Inlines: text(ev.Text),
-				Classes: []string{"caption", ev.Float},
+				Classes: classes,
 			})
 		case engine.StructCite:
 			if ev.Nocite {
@@ -108,6 +146,11 @@ func build(events []engine.StructureEvent) *richdoc.Document {
 		d.Meta = map[string]string{"nocite": strings.Join(nocite, ",")}
 	}
 	return d
+}
+
+// engineLevel is a heading's engine level, clamped to -1..5.
+func engineLevel(ev engine.StructureEvent) int {
+	return max(minEngineLevel, min(ev.Level, maxEngineLevel))
 }
 
 // text is a heading's or caption's text as inlines: none for an empty one, so

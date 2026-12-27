@@ -283,6 +283,22 @@ event families.
 leniently, skipping what it cannot run (an undefined command, say). The default
 is lenient, like the engine's own.
 
+A compilation the engine had to stop — an expansion that never ends
+(`\def\a{\a}\a`, stopped after about 2 s by the engine's Heavy step ceilings),
+or its page limit — is an error, not a partial tree: what came after the stop
+is missing, and a tree of the rest would pass for the whole document. A group
+left open or a skipped construct costs only that construct.
+
+**Compiling a document you did not write runs it.** The engine reads `\input`,
+`\include`, `\usepackage`, `\documentclass`, `\bibliography` and `\openin`
+only under the working directory, `TEXINPUTS` and `GOTEX_TEXMF`
+([go-tex/engine#551](https://github.com/go-tex/engine/issues/551));
+`GOTEX_READ_ANY=1` lifts that limit and must never be set in a service.
+`\font` and `\includegraphics` are not limited: they put nothing of a non-font,
+non-image file on the page, but their error tells whether a path exists. The
+limit compares path names and follows symbolic links, so a service should run
+`Parse` in a directory holding only the upload, with no links.
+
 **The price is a whole compilation.** On a small article, single core
 (EPYC 7702, 2026-12-27):
 
