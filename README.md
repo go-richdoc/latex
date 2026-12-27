@@ -18,6 +18,9 @@ out, err := latex.Write(d)   // *richdoc.Document -> compilable LaTeX article
 func Parse(src []byte) (*richdoc.Document, error)
 func ParseWithLimits(src []byte, lim Limits) (*richdoc.Document, error)  // v0.8.0+
 func Write(d *richdoc.Document) ([]byte, error)
+
+// package latex/compiled: the structure the engine raised, after expansion
+func compiled.Parse(ctx context.Context, src []byte, opt compiled.Options) (*richdoc.Document, error)
 ```
 
 `Parse` reads only the body of the `document` environment when one is present
@@ -94,13 +97,17 @@ blocks (and list items) with at least one newline already.
 
 ## Parsing
 
-`richdoc` is a document model with no parser, and
-[`go-tex/engine`](https://github.com/go-tex/engine) is a typesetting engine
-whose tokenizer and macro machinery are internal — it exposes a compile API, not
-a reusable structured parse tree. So `latex` ships its own focused,
+`richdoc` is a document model with no parser. `latex` ships its own focused,
 well-tested LaTeX-subset parser (no full TeX macro expander, no non-Go
-dependency). The go-tex engine is used to **prove** the round-trip: a test
-compiles `Write`'s output with the engine and asserts it typesets.
+dependency): it reads the source as written, in microseconds, and keeps what it
+does not know as raw LaTeX. The go-tex engine is used to **prove** the
+round-trip: a test compiles `Write`'s output with the engine and asserts it
+typesets.
+
+A document that builds its structure through its own macros — a `\mysec`
+defined as `\section`, a class that redefines sectioning — is out of reach of a
+reader that does not run the document. For that, `latex/compiled` (below) asks
+the engine itself.
 
 ## ⛔ The nesting limit, and why the cost of nesting is not linear
 
@@ -243,6 +250,97 @@ with 1.27.1 here: coverage is unchanged at 100%, and the tree needs no reformatt
 ## License
 
 BSD-3-Clause. Copyright (c) the go-richdoc authors.
+
+## From a compiled document
+
+`latex/compiled` reads a document the way LaTeX does, by running it:
+
+```go
+doc, err := compiled.Parse(ctx, src, compiled.Options{})   // LaTeX -> *richdoc.Document
+```
+
+It compiles the source with [go-tex/engine](https://github.com/go-tex/engine)
+and keeps the structure the engine raised through its `StructureSink`
+([go-tex/engine#1059](https://github.com/go-tex/engine/pull/1059)) on the final
+pass, after every macro was expanded. A heading reached through the document's
+own macro is therefore a heading, where `latex.Parse` keeps `\mysec` as raw
+LaTeX.
+
+| Engine event | richdoc |
+| --- | --- |
+| numbered heading, `\addcontentsline{toc}` | `Heading`, the shallowest level in the document at 1 (`\section` in an article, `\chapter` in a book), deeper levels capped at 6 |
+| `\caption` | `Paragraph` with classes `caption` and the float (`figure`, `table`) |
+| `\cite{a,b}` | `Paragraph` with class `citation`, one `CrossRef` (`RefCite`) per key |
+| `\nocite{a,b}` | `Meta["nocite"]`, the keys joined by commas |
+
+What it reads is what the engine raises today: headings, captions and
+citations. Heading and caption numbers are not carried (`richdoc.Heading` has no
+field for one), and an unnumbered `\section*` appears only when the class lists
+it in the table of contents. Body text, lists, emphasis and maths come in later
+event families.
+
+A heading's or caption's text is the one the contents list and the PDF bookmark
+carry: `\section[Short]{The Long Title}` gives "Short" (so does
+`\caption[Short]{…}`), and `\section{Intro \cite{k}}` gives "Intro k" plus a
+citation paragraph. `latex.Parse` keeps the long title. A float type that is
+not a plain name (letters, digits, `-`, `_`) is left out of the caption's
+classes. A document that typesets nothing — an empty body, only `\nocite` —
+gives an empty tree (with its `Meta["nocite"]`), not an error.
+
+`Options.Strict` refuses a document the engine would otherwise compile
+leniently, skipping what it cannot run (an undefined command, say). The default
+is lenient, like the engine's own.
+
+A compilation the engine had to stop — an expansion that never ends
+(`\def\a{\a}\a`, stopped by the engine's Heavy step ceilings), or its page
+limit — is an error, not a partial tree: what came after the stop is missing,
+and a tree of the rest would pass for the whole document. A group left open or
+a skipped construct costs only that construct.
+
+The ceilings count work, not time, and a hostile document can take tens of
+seconds to reach one. The context bounds the time: once it is done, expansion
+stops at the engine's next poll and `Parse` returns an error that wraps
+`ctx.Err()`. **A service that compiles documents it did not write must pass a
+context with a deadline.** The engine polls it during macro expansion; line
+breaking and rendering, once begun, run to their end (both work only on what
+expansion built, which the paragraph and page limits bound). A deadline bounds
+time, not memory: an expansion loop can grow the heap by hundreds of megabytes
+a second until it expires
+([go-tex/engine#1121](https://github.com/go-tex/engine/issues/1121)), so bound
+the process's memory too (`GOMEMLIMIT` and an operating-system limit), or
+compile in a process of its own.
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+defer cancel()
+doc, err := compiled.Parse(ctx, src, compiled.Options{})
+```
+
+**Compiling a document you did not write runs it.** The engine reads `\input`,
+`\include`, `\usepackage`, `\documentclass`, `\bibliography` and `\openin`
+only under the working directory, `TEXINPUTS` and `GOTEX_TEXMF`
+([go-tex/engine#551](https://github.com/go-tex/engine/issues/551));
+`GOTEX_READ_ANY=1` lifts that limit and must never be set in a service.
+`\font` and `\includegraphics` are not limited: they put nothing of a non-font,
+non-image file on the page, but their error tells whether a path exists. The
+limit compares path names and follows symbolic links, so a service should run
+`Parse` in a directory holding only the upload, with no links.
+
+**The price is a whole compilation.** On a small article, single core
+(EPYC 7702, 2026-12-27):
+
+| reader | time | allocations |
+| --- | --- | --- |
+| `compiled.Parse` | 31 ms | 72 463 |
+| `latex.Parse` | 7.7 µs | 96 |
+
+The engine has no entry point that stops before rendering, so the pages are
+rendered (as SVG, which unlike a PDF may have none) and thrown away. Against
+the PDF route it replaced, measured interleaved on the same core, SVG is about
+7 % faster (31 ms against 33 ms) and allocates 0.47 MB less per call, but makes
+4 062 more allocations (+6 %); an engine entry point that stops after
+typesetting would remove both. It is a separate package for the same reason as
+`latex/pdf`: importing `latex` does not link the engine.
 
 ## To a PDF
 
