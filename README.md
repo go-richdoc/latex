@@ -20,7 +20,7 @@ func ParseWithLimits(src []byte, lim Limits) (*richdoc.Document, error)  // v0.8
 func Write(d *richdoc.Document) ([]byte, error)
 
 // package latex/compiled: the structure the engine raised, after expansion
-func compiled.Parse(src []byte, opt compiled.Options) (*richdoc.Document, error)
+func compiled.Parse(ctx context.Context, src []byte, opt compiled.Options) (*richdoc.Document, error)
 ```
 
 `Parse` reads only the body of the `document` environment when one is present
@@ -256,7 +256,7 @@ BSD-3-Clause. Copyright (c) the go-richdoc authors.
 `latex/compiled` reads a document the way LaTeX does, by running it:
 
 ```go
-doc, err := compiled.Parse(src, compiled.Options{})   // LaTeX -> *richdoc.Document
+doc, err := compiled.Parse(ctx, src, compiled.Options{})   // LaTeX -> *richdoc.Document
 ```
 
 It compiles the source with [go-tex/engine](https://github.com/go-tex/engine)
@@ -284,10 +284,22 @@ leniently, skipping what it cannot run (an undefined command, say). The default
 is lenient, like the engine's own.
 
 A compilation the engine had to stop — an expansion that never ends
-(`\def\a{\a}\a`, stopped after about 2 s by the engine's Heavy step ceilings),
-or its page limit — is an error, not a partial tree: what came after the stop
-is missing, and a tree of the rest would pass for the whole document. A group
-left open or a skipped construct costs only that construct.
+(`\def\a{\a}\a`, stopped by the engine's Heavy step ceilings), or its page
+limit — is an error, not a partial tree: what came after the stop is missing,
+and a tree of the rest would pass for the whole document. A group left open or
+a skipped construct costs only that construct.
+
+The ceilings count work, not time, and a hostile document can take tens of
+seconds to reach one. The context bounds the time: once it is done, expansion
+stops at the engine's next poll and `Parse` returns an error that wraps
+`ctx.Err()`. **A service that compiles documents it did not write must pass a
+context with a deadline.**
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+defer cancel()
+doc, err := compiled.Parse(ctx, src, compiled.Options{})
+```
 
 **Compiling a document you did not write runs it.** The engine reads `\input`,
 `\include`, `\usepackage`, `\documentclass`, `\bibliography` and `\openin`

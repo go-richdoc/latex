@@ -4,6 +4,7 @@
 package compiled
 
 import (
+	"context"
 	"testing"
 
 	"github.com/go-richdoc/latex"
@@ -29,7 +30,7 @@ func BenchmarkParse(b *testing.B) {
 	src := []byte(benchArticle)
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := Parse(src, Options{}); err != nil {
+		if _, err := Parse(context.Background(), src, Options{}); err != nil {
 			b.Fatal(err)
 		}
 	}

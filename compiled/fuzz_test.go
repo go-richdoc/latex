@@ -4,12 +4,20 @@
 package compiled
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/go-richdoc/richdoc"
 )
+
+// fuzzDeadline bounds one compilation of a fuzz input. It is generous: the
+// benchmark's article compiles in 42 ms, and the bound is there to turn a slow
+// input into an error, not to judge speed.
+const fuzzDeadline = 20 * time.Second
 
 // FuzzParse points the compiled reader at bytes nobody wrote. The engine does
 // the parsing, and its own fuzz targets cover it; what this target owns is the
@@ -28,8 +36,9 @@ import (
 //
 // The engine bounds expansion with the step ceilings Parse asks for (the
 // Heavy ones), which is what makes an input like \def\a{\a}\a end in an error
-// rather than a hang — after about 2 s of engine time, measured 2026-12-27
-// (that seed and TestARealRunawayIsAnError each took 2.0 s on offload-ccdps-2).
+// rather than a hang. Those ceilings count work, not time, so each input also
+// runs under a deadline (fuzzDeadline): an input that would take longer is
+// reported as an error, which is one of the allowed outcomes, never as a hang.
 //
 // Each input is a whole compilation — 42 ms of engine time on the benchmark's
 // article, more under the fuzzer's coverage instrumentation — so one worker
@@ -63,7 +72,9 @@ func FuzzParse(f *testing.F) {
 		if len(src) > 4<<10 {
 			return
 		}
-		doc, err := Parse(src, Options{})
+		ctx, cancel := context.WithTimeout(context.Background(), fuzzDeadline)
+		defer cancel()
+		doc, err := Parse(ctx, src, Options{})
 		if err != nil {
 			if doc != nil {
 				t.Fatalf("both a document and an error: %v", err)
@@ -74,7 +85,14 @@ func FuzzParse(f *testing.F) {
 			t.Fatal("neither a document nor an error")
 		}
 
-		again, err2 := Parse(src, Options{})
+		// The second compilation gets a deadline of its own: one that ran out
+		// here would be a timing difference, not a nondeterministic tree.
+		ctx2, cancel2 := context.WithTimeout(context.Background(), fuzzDeadline)
+		defer cancel2()
+		again, err2 := Parse(ctx2, src, Options{})
+		if errors.Is(err2, context.DeadlineExceeded) {
+			return
+		}
 		if err2 != nil || again == nil {
 			t.Fatalf("the second Parse disagreed with the first: doc=%v err=%v", again != nil, err2)
 		}

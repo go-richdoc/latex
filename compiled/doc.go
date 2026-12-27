@@ -37,8 +37,10 @@
 //
 // The engine bounds every compilation: Parse asks for its Heavy step ceilings
 // (engine.StepLimitHeavy, engine.NoProgressLimitHeavy), so an expansion that
-// never ends (\def\a{\a}\a) is stopped instead of hanging, after about 2 s of
-// engine time. A compilation stopped that way, or at the engine's page limit,
+// never ends (\def\a{\a}\a) is stopped instead of hanging. Those ceilings count
+// work, not time: how long a document takes to reach one depends on what each
+// step costs, and a hostile one can take tens of seconds. Parse's context is the
+// bound in time. A compilation stopped by a ceiling, or at the engine's page limit,
 // has lost everything after the stop, and a tree of what came before would
 // pass for the whole document: Parse returns an error instead. Losses the
 // engine recovers from — a group left open, an argument that ran away, a
@@ -62,8 +64,10 @@
 // The limit compares path names and does not resolve symbolic links, so a link
 // under the working directory that points outside it is followed. A service
 // that parses uploaded LaTeX should therefore run Parse in a working directory
-// holding nothing but the upload, with no links, and budget about 2 s of CPU
-// for an input that loops.
+// holding nothing but the upload, with no links, and pass Parse a context with
+// a deadline: it is the only bound on how long an input that loops can run.
+// The deadline is polled during macro expansion; line breaking and rendering,
+// once begun, run to their end.
 //
 // # Why a package rather than part of the parent
 //

@@ -4,6 +4,7 @@
 package compiled
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -36,11 +37,19 @@ type Options struct {
 // document where it tripped, and a tree of what came before would read as the
 // whole document. Losses that cost only the construct they hit — an undefined
 // command, a group left open — are what lenient is for, and are not errors.
-func Parse(src []byte, opt Options) (*richdoc.Document, error) {
+//
+// ctx bounds the compilation in wall-clock time (engine.Options.Context): once
+// it is done, expansion stops at the engine's next poll and Parse returns an
+// error for which errors.Is(err, ctx.Err()) holds. The engine's ceilings bound
+// WORK, not time, and a hostile document can spend tens of seconds before one
+// fires, so a caller compiling documents it did not write must pass a context
+// with a deadline. context.Background() sets none.
+func Parse(ctx context.Context, src []byte, opt Options) (*richdoc.Document, error) {
 	var rec recorder
 	diag, err := compile(src, engine.Options{
 		Lenient:   !opt.Strict,
 		Structure: &rec,
+		Context:   ctx,
 		// The engine's own ceilings are tuned for a caller exercising its loop
 		// guard. For a whole document it asks for these: at its own, a
 		// figure-heavy paper stops at page 7 of 18, which here would now be

@@ -4,11 +4,13 @@
 package compiled
 
 import (
+	"context"
 	"errors"
 	"math"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-richdoc/richdoc"
 	"github.com/go-tex/engine"
@@ -16,7 +18,7 @@ import (
 
 func mustParse(t *testing.T, src string, opt Options) *richdoc.Document {
 	t.Helper()
-	d, err := Parse([]byte(src), opt)
+	d, err := Parse(context.Background(), []byte(src), opt)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -109,7 +111,7 @@ func TestStrictRefusesWhatLenientSkips(t *testing.T) {
 \undefinedcommandhere
 \end{document}`
 	same(t, mustParse(t, src, Options{}), &richdoc.Document{Blocks: []richdoc.Block{h(1, "Kept")}})
-	_, err := Parse([]byte(src), Options{Strict: true})
+	_, err := Parse(context.Background(), []byte(src), Options{Strict: true})
 	if err == nil || !strings.HasPrefix(err.Error(), "compiled: the engine did not compile the document: ") {
 		t.Fatalf("strict: err = %v", err)
 	}
@@ -123,7 +125,7 @@ func TestAnEngineRefusalIsReturned(t *testing.T) {
 	compile = func([]byte, engine.Options) (engine.Diagnostics, error) {
 		return engine.Diagnostics{Runaway: true}, boom
 	}
-	d, err := Parse([]byte("x"), Options{})
+	d, err := Parse(context.Background(), []byte("x"), Options{})
 	if d != nil || !errors.Is(err, boom) {
 		t.Fatalf("d = %v, err = %v", d, err)
 	}
@@ -146,7 +148,7 @@ func TestAnEarlyStopIsAnError(t *testing.T) {
 			opt.Structure.Structure(engine.StructureEvent{Kind: engine.StructHeading, Text: "Before"})
 			return c.diag, nil
 		}
-		d, err := Parse(nil, Options{})
+		d, err := Parse(context.Background(), nil, Options{})
 		if d != nil || err == nil || err.Error() != c.want {
 			t.Fatalf("%+v: d = %v, err = %v", c.diag, d, err)
 		}
@@ -162,14 +164,37 @@ func TestAnEarlyStopIsAnError(t *testing.T) {
 // The reviewer's reproduction, through the real engine: a loop between two
 // headings. Lenient used to return the first heading alone, and no error.
 func TestARealRunawayIsAnError(t *testing.T) {
-	_, err := Parse([]byte(`\documentclass{article}
+	_, err := Parse(context.Background(), []byte(loopBetweenHeadings), Options{})
+	if err == nil || !strings.Contains(err.Error(), "runaway") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+const loopBetweenHeadings = `\documentclass{article}
 \begin{document}
 \section{Before}
 \def\a{\a}\a
 \section{After}
-\end{document}`), Options{})
-	if err == nil || !strings.Contains(err.Error(), "runaway") {
-		t.Fatalf("err = %v", err)
+\end{document}`
+
+// ⛔ The ceilings count work, so the time a loop takes to reach one is not a
+// bound; the context is. The same loop under a deadline far below the time the
+// ceilings take ends in the deadline's error, through the real engine, and an
+// already cancelled context stops it too. The error wraps ctx.Err() so a caller
+// can tell "I stopped it" from "the document is broken".
+func TestADeadlineStopsParse(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	d, err := Parse(ctx, []byte(loopBetweenHeadings), Options{})
+	if d != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("deadline: d = %v, err = %v", d, err)
+	}
+
+	done, stop := context.WithCancel(context.Background())
+	stop()
+	d, err = Parse(done, []byte(loopBetweenHeadings), Options{})
+	if d != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled: d = %v, err = %v", d, err)
 	}
 }
 
@@ -184,11 +209,13 @@ func TestTheOptionsTheEngineIsGiven(t *testing.T) {
 		got = opt
 		return engine.Diagnostics{}, nil
 	}
+	type key struct{}
+	ctx := context.WithValue(context.Background(), key{}, "mine")
 	for _, strict := range []bool{false, true} {
-		if _, err := Parse(nil, Options{Strict: strict}); err != nil {
+		if _, err := Parse(ctx, nil, Options{Strict: strict}); err != nil {
 			t.Fatal(err)
 		}
-		if got.Lenient == strict || got.Structure == nil ||
+		if got.Lenient == strict || got.Structure == nil || got.Context != ctx ||
 			got.StepLimit != engine.StepLimitHeavy || got.NoProgressLimit != engine.NoProgressLimitHeavy {
 			t.Fatalf("strict=%v: engine options %+v", strict, got)
 		}
