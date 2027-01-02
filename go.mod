@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/go-opentype/fonts v0.14.0
 	github.com/go-richdoc/richdoc v0.10.0
-	github.com/go-tex/engine v0.338.4
+	github.com/go-tex/engine v0.338.13
 )
 
 require (
@@ -16,7 +16,7 @@ require (
 	github.com/go-pdfkit/pdfkit v0.28.1 // indirect
 	github.com/go-pdfkit/reader v0.23.0 // indirect
 	github.com/go-simd/highway v0.0.14 // indirect
-	github.com/go-tex/math v0.68.0 // indirect
+	github.com/go-tex/math v0.68.2 // indirect
 	github.com/go-tex/tfm v0.1.1 // indirect
 	github.com/go-typeset/hyphenation v1.0.1 // indirect
 	github.com/go-typeset/linebreak v1.13.0 // indirect
